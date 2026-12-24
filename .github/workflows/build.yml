@@ -1,1 +1,147 @@
+name: football
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 */6 * * *"
+permissions:
+  contents: write
 
+jobs:
+  results:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch real results
+        env:
+          KEY: ${{ secrets.FOOTBALL_KEY }}
+        run: |
+          cat > fetch.py <<'EOF'
+          import json, os, urllib.request
+          out = []
+          for c in ["PL", "PD", "SA", "BL1", "FL1"]:
+              url = f"https://api.football-data.org/v4/competitions/{c}/matches?status=FINISHED"
+              req = urllib.request.Request(url, headers={"X-Auth-Token": os.environ["KEY"]})
+              for m in json.load(urllib.request.urlopen(req, timeout=30))["matches"]:
+                  s = m["score"]["fullTime"]
+                  out.append({"l": c, "d": m["utcDate"][:10],
+                              "h": m["homeTeam"]["shortName"], "a": m["awayTeam"]["shortName"],
+                              "hg": s["home"], "ag": s["away"]})
+          out.sort(key=lambda x: x["d"], reverse=True)
+          json.dump(out, open("results.json", "w"), ensure_ascii=False)
+          EOF
+          python3 fetch.py
+          rm fetch.py
+          git config user.name bot
+          git config user.email bot@users.noreply.github.com
+          git add results.json
+          git diff --cached --quiet || (git commit -m results && git push)
+
+  apk:
+    if: github.event_name == 'workflow_dispatch'
+    needs: results
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Create app files
+        run: |
+          mkdir -p app/src/main/java/com/friends/league app/src/main/assets
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+              namespace 'com.friends.league'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.friends.league'
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <application android:label="لیگ دوستانه" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/friends/league/MainActivity.java <<'EOF'
+          package com.friends.league;
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.WebView;
+          public class MainActivity extends Activity {
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  WebView w = new WebView(this);
+                  w.getSettings().setJavaScriptEnabled(true);
+                  setContentView(w);
+                  w.loadUrl("file:///android_asset/index.html");
+              }
+          }
+          EOF
+          cat > app/src/main/assets/index.html <<'EOF'
+          <!doctype html>
+          <html lang="fa" dir="rtl">
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width,initial-scale=1">
+          <style>
+          body{margin:0;padding:12px;font-family:sans-serif;background:#0f3d24;color:#fff}
+          select{width:100%;padding:12px;font-size:16px;margin-bottom:12px}
+          .m{background:#fff;color:#14241a;border-radius:8px;padding:12px;margin-bottom:8px}
+          .s{display:flex;justify-content:space-between;gap:8px;font-weight:bold}
+          small{opacity:.6}
+          </style>
+          <select id="l">
+            <option value="PL">انگلیس</option><option value="PD">اسپانیا</option>
+            <option value="SA">ایتالیا</option><option value="BL1">آلمان</option><option value="FL1">فرانسه</option>
+          </select>
+          <div id="list">در حال دریافت نتایج…</div>
+          <script>
+          let data = [];
+          const sel = document.getElementById("l"), list = document.getElementById("list");
+          function draw() {
+            list.textContent = "";
+            for (const m of data.filter(m => m.l === sel.value)) {
+              const c = document.createElement("div"); c.className = "m";
+              const s = document.createElement("div"); s.className = "s"; s.dir = "ltr";
+              for (const t of [m.h, m.hg + " - " + m.ag, m.a]) {
+                const x = document.createElement("span"); x.textContent = t; s.append(x);
+              }
+              const d = document.createElement("small"); d.textContent = m.d;
+              c.append(s, d); list.append(c);
+            }
+            if (!list.children.length) list.textContent = "نتیجه‌ای نیست.";
+          }
+          sel.onchange = draw;
+          fetch("https://raw.githubusercontent.com/__REPO__/HEAD/results.json", {cache: "no-store"})
+            .then(r => r.json()).then(j => { data = j; draw(); })
+            .catch(() => list.textContent = "نتایج دریافت نشد. اینترنت را بررسی کنید.");
+          </script>
+          </html>
+          EOF
+          sed -i "s#__REPO__#$GITHUB_REPOSITORY#" app/src/main/assets/index.html
+      - name: Build APK
+        run: gradle assembleDebug
+      - name: Publish APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v$GITHUB_RUN_NUMBER" app/build/outputs/apk/debug/app-debug.apk --repo "$GITHUB_REPOSITORY" --title "APK $GITHUB_RUN_NUMBER" --notes "APK"
