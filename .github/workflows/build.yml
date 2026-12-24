@@ -49,6 +49,8 @@ jobs:
         with:
           gradle-version: "8.9"
       - name: Create app files
+        env:
+          DB: ${{ vars.FIREBASE_URL }}
         run: |
           mkdir -p app/src/main/java/com/friends/league app/src/main/assets
           cat > settings.gradle <<'EOF'
@@ -93,6 +95,7 @@ jobs:
                   super.onCreate(b);
                   WebView w = new WebView(this);
                   w.getSettings().setJavaScriptEnabled(true);
+                  w.getSettings().setDomStorageEnabled(true);
                   setContentView(w);
                   w.loadUrl("file:///android_asset/index.html");
               }
@@ -105,40 +108,68 @@ jobs:
           <meta name="viewport" content="width=device-width,initial-scale=1">
           <style>
           body{margin:0;padding:12px;font-family:sans-serif;background:#0f3d24;color:#fff}
-          select{width:100%;padding:12px;font-size:16px;margin-bottom:12px}
+          nav{display:flex;gap:6px;margin-bottom:10px}nav button{flex:1}
+          button,input,select{box-sizing:border-box;padding:12px;font-size:15px;border:0;border-radius:8px}
+          input,select,#f button{width:100%;margin-bottom:8px}
+          .on{background:#ffd54a}
           .m{background:#fff;color:#14241a;border-radius:8px;padding:12px;margin-bottom:8px}
-          .s{display:flex;justify-content:space-between;gap:8px;font-weight:bold}
-          small{opacity:.6}
           </style>
-          <select id="l">
-            <option value="PL">انگلیس</option><option value="PD">اسپانیا</option>
-            <option value="SA">ایتالیا</option><option value="BL1">آلمان</option><option value="FL1">فرانسه</option>
-          </select>
-          <div id="list">در حال دریافت نتایج…</div>
+          <nav><button data-t="t">جدول</button><button data-t="g">بازی‌ها</button><button data-t="p">بازیکنان</button></nav>
+          <p id="msg">در حال دریافت…</p>
+          <div id="t"></div><div id="g"></div>
+          <div id="p"><div id="f"><input id="n" placeholder="اسم بازیکن"><select></select><select></select><select></select><select></select><button id="add">افزودن بازیکن</button></div><div id="pl"></div></div>
           <script>
-          let data = [];
-          const sel = document.getElementById("l"), list = document.getElementById("list");
-          function draw() {
-            list.textContent = "";
-            for (const m of data.filter(m => m.l === sel.value)) {
-              const c = document.createElement("div"); c.className = "m";
-              const s = document.createElement("div"); s.className = "s"; s.dir = "ltr";
-              for (const t of [m.h, m.hg + " - " + m.ag, m.a]) {
-                const x = document.createElement("span"); x.textContent = t; s.append(x);
-              }
-              const d = document.createElement("small"); d.textContent = m.d;
-              c.append(s, d); list.append(c);
-            }
-            if (!list.children.length) list.textContent = "نتیجه‌ای نیست.";
+          const DB = "__DB__".replace(/\/+$/, "");
+          const $ = s => document.querySelector(s), msg = $("#msg");
+          let M = [], P = {};
+          function tab(t){for(const i of ["t","g","p"])$("#"+i).hidden=i!==t;
+            document.querySelectorAll("nav button").forEach(b=>b.className=b.dataset.t===t?"on":"")}
+          document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>tab(b.dataset.t));
+          tab("t");
+          function card(p,text){const d=document.createElement("div");d.className="m";d.dir="auto";d.textContent=text;p.append(d);return d}
+          const pts=(t,m)=>{if(m.h!==t&&m.a!==t)return 0;const d=(m.hg-m.ag)*(m.h===t?1:-1);return d>0?3:d<0?0:1};
+          function draw(){
+            for(const i of ["#t","#g","#pl"])$(i).textContent="";
+            const list=Object.entries(P).map(([id,p])=>({id,...p}));
+            const start=list.map(p=>p.s).sort()[0];
+            const since=M.filter(m=>m.d>=start);
+            list.map(p=>{const each=p.teams.map(t=>[t,since.reduce((s,m)=>s+pts(t,m),0)]);
+                return{p,each,sum:each.reduce((s,e)=>s+e[1],0)}})
+              .sort((a,b)=>b.sum-a.sum)
+              .forEach((r,i)=>card($("#t"),(i+1)+". "+r.p.name+": "+r.sum+" امتیاز ("+r.each.map(e=>e[0]+" "+e[1]).join("، ")+")"));
+            const mine=new Set(list.flatMap(p=>p.teams));
+            since.filter(m=>mine.has(m.h)||mine.has(m.a)).forEach(m=>card($("#g"),"‎"+m.h+" "+m.hg+" - "+m.ag+" "+m.a+"  |  "+m.d));
+            if(!list.length)card($("#t"),"از تب بازیکنان شروع کنید.");
+            if(!$("#g").children.length)card($("#g"),"هنوز بازی تازه‌ای برای تیم‌های انتخابی ثبت نشده.");
+            for(const p of list){const c=card($("#pl"),p.name+": "+p.teams.join("، ")+" ");
+              const b=document.createElement("button");b.textContent="حذف";
+              b.onclick=()=>{if(b.textContent==="حذف"){b.textContent="مطمئنی؟";return}remove(p.id)};c.append(b)}
           }
-          sel.onchange = draw;
-          fetch("https://raw.githubusercontent.com/__REPO__/HEAD/results.json", {cache: "no-store"})
-            .then(r => r.json()).then(j => { data = j; draw(); })
-            .catch(() => list.textContent = "نتایج دریافت نشد. اینترنت را بررسی کنید.");
+          async function api(path,opt){const r=await fetch(DB+"/"+path+".json",opt);if(!r.ok)throw 0;return r.json()}
+          async function load(){
+            P = DB ? await api("players")||{} : JSON.parse(localStorage.getItem("players")||"{}");
+            draw()}
+          async function save(p){if(DB)await api("players",{method:"POST",body:JSON.stringify(p)});
+            else{P["p"+Date.now()]=p;localStorage.setItem("players",JSON.stringify(P))}}
+          async function remove(id){try{if(DB)await api("players/"+id,{method:"DELETE"});
+            else{delete P[id];localStorage.setItem("players",JSON.stringify(P))}await load()}catch(e){msg.textContent="حذف نشد."}}
+          $("#add").onclick=async()=>{
+            const name=$("#n").value.trim(),teams=[...document.querySelectorAll("select")].map(s=>s.value);
+            if(!name||teams.includes("")||new Set(teams).size<4){msg.textContent="اسم و چهار تیم متفاوت را وارد کنید.";return}
+            try{await save({name,teams,s:new Date().toISOString().slice(0,10)});$("#n").value="";msg.textContent="اضافه شد.";await load()}
+            catch(e){msg.textContent="ذخیره نشد. اینترنت و تنظیم Firebase را بررسی کنید."}};
+          (async()=>{try{
+            M=await(await fetch("https://raw.githubusercontent.com/__REPO__/HEAD/results.json",{cache:"no-store"})).json();
+            const names=[...new Set(M.flatMap(m=>[m.h,m.a]))].sort();
+            document.querySelectorAll("select").forEach((s,i)=>{s.add(new Option("تیم "+(i+1),""));names.forEach(n=>s.add(new Option(n,n)))});
+            await load();msg.textContent=DB?"":"حالت تک‌گوشی: اطلاعات فقط روی همین گوشی می‌ماند.";
+            if(DB)setInterval(()=>load().catch(()=>{}),30000);
+          }catch(e){msg.textContent="دریافت نشد. اینترنت را بررسی کنید و دوباره باز کنید."}})();
           </script>
           </html>
           EOF
           sed -i "s#__REPO__#$GITHUB_REPOSITORY#" app/src/main/assets/index.html
+          sed -i "s#__DB__#$DB#" app/src/main/assets/index.html
       - name: Build APK
         run: gradle assembleDebug
       - name: Publish APK
