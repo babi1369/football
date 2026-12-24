@@ -160,8 +160,13 @@ jobs:
             catch(e){msg.textContent="ذخیره نشد. اینترنت و تنظیم Firebase را بررسی کنید."}};
           (async()=>{try{
             M=await(await fetch("https://raw.githubusercontent.com/__REPO__/HEAD/results.json",{cache:"no-store"})).json();
-            const names=[...new Set(M.flatMap(m=>[m.h,m.a]))].sort();
-            document.querySelectorAll("select").forEach((s,i)=>{s.add(new Option("تیم "+(i+1),""));names.forEach(n=>s.add(new Option(n,n)))});
+            const L={PL:"انگلیس",PD:"اسپانیا",SA:"ایتالیا",BL1:"آلمان",FL1:"فرانسه"};
+            document.querySelectorAll("select").forEach((s,i)=>{
+              s.add(new Option("تیم "+(i+1),""));
+              for(const k in L){const g=document.createElement("optgroup");g.label=L[k];
+                [...new Set(M.filter(m=>m.l===k).flatMap(m=>[m.h,m.a]))].sort().forEach(n=>g.append(new Option(n,n)));
+                s.append(g)}
+            });
             await load();msg.textContent=DB?"":"حالت تک‌گوشی: اطلاعات فقط روی همین گوشی می‌ماند.";
             if(DB)setInterval(()=>load().catch(()=>{}),30000);
           }catch(e){msg.textContent="دریافت نشد. اینترنت را بررسی کنید و دوباره باز کنید."}})();
